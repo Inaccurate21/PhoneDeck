@@ -566,7 +566,43 @@ public sealed class PeripheralService : INotifyPropertyChanged
         SetLockWarning(_peripheral.TargetLockWarning);
     }
 
+    // Samsung phones flick Num Lock off and straight back on within a few milliseconds (seen on a
+    // Galaxy S24 every few seconds while typing), which popped the tray balloon each time. A new
+    // warning is shown only once it has lasted this long; clearing one is immediate.
+    private const int LockWarningSettleMs = 600;
+    private DispatcherTimer? _lockWarningSettle;
+
     private void SetLockWarning(string? warning)
+    {
+        if (!_dispatcher.CheckAccess())
+        {
+            _dispatcher.BeginInvoke(() => SetLockWarning(warning));
+            return;
+        }
+
+        if (warning is not null && TargetLockWarning is null)
+        {
+            if (_lockWarningSettle is null)
+            {
+                _lockWarningSettle = new DispatcherTimer(DispatcherPriority.Background, _dispatcher)
+                {
+                    Interval = TimeSpan.FromMilliseconds(LockWarningSettleMs)
+                };
+                _lockWarningSettle.Tick += (_, _) =>
+                {
+                    _lockWarningSettle.Stop();
+                    ApplyLockWarning(_peripheral?.TargetLockWarning);
+                };
+            }
+            if (!_lockWarningSettle.IsEnabled) _lockWarningSettle.Start();
+            return;
+        }
+
+        _lockWarningSettle?.Stop();
+        ApplyLockWarning(warning);
+    }
+
+    private void ApplyLockWarning(string? warning)
     {
         if (TargetLockWarning == warning) return;
         TargetLockWarning = warning;

@@ -667,4 +667,36 @@ public sealed class InputCaptureTests
         Assert.Equal(CaptureSession.Queued.SwitchHost, change.Kind);
         Assert.False(queue.TryTakeMouseReport(out _));
     }
+
+    [Fact]
+    public void AltGr_reaches_the_phone_as_right_alt_without_the_made_up_left_ctrl()
+    {
+        const uint altGrControlScan = 0x21D;
+        using var capture = new InputCapture();
+        var reports = new List<(KeyModifiers Modifiers, byte[] Usages)>();
+        capture.KeyboardReport += (modifiers, usages) => reports.Add((modifiers, usages));
+        var stops = 0;
+        capture.StopRequested += () => stops++;
+
+        Assert.True(capture.HandleKeyboardEvent(LeftControl, true, altGrControlScan));
+        Assert.True(capture.HandleKeyboardEvent(RightAlt, true, 0x38, extended: true));
+        Assert.True(capture.HandleKeyboardEvent(0x41, true, 0x1E));
+        Assert.True(capture.HandleKeyboardEvent(0x41, false, 0x1E));
+        Assert.True(capture.HandleKeyboardEvent(LeftControl, false, altGrControlScan));
+        Assert.True(capture.HandleKeyboardEvent(RightAlt, false, 0x38, extended: true));
+
+        Assert.NotEmpty(reports);
+        Assert.All(reports, r => Assert.False(r.Modifiers.HasFlag(KeyModifiers.LeftControl)));
+        Assert.Contains(reports, r => r.Modifiers == KeyModifiers.RightAlt && r.Usages.Length == 1);
+        Assert.Equal(0, stops);
+    }
+
+    [Fact]
+    public void AltGr_left_ctrl_still_reaches_windows_in_pass_through()
+    {
+        using var capture = new InputCapture();
+        capture.SetPassThrough(true);
+        Assert.False(capture.HandleKeyboardEvent(LeftControl, true, 0x21D));
+        Assert.False(capture.HandleKeyboardEvent(LeftControl, false, 0x21D));
+    }
 }

@@ -63,6 +63,7 @@ public static class HidReports
     public const int MouseReportLength    = 6;
     public const int TouchReportLength    = 7;
     public const int PenReportLength      = 7;
+    public const int ConsumerReportLength = 2;
     public const int TouchLogicalMax      = 32767;
     public const int PenPressureMax       = 4095;
 
@@ -131,6 +132,9 @@ public static class HidReports
     }
 
     public static byte[] KeyboardRelease() => new byte[KeyboardReportLength];
+
+    /// <summary>One Consumer page usage, little-endian; 0 means nothing pressed.</summary>
+    public static byte[] Consumer(ushort usage) => [(byte)usage, (byte)(usage >> 8)];
 
     public static byte[] Mouse(MouseButtons buttons, int dx, int dy, int wheel)
     {

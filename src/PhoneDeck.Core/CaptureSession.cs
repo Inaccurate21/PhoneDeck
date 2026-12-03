@@ -9,11 +9,12 @@ namespace PhoneDeck.Core;
 /// </summary>
 public static class CaptureSession
 {
-    internal enum Queued { Report, MouseReport, SwitchHost, GoLocal }
+    internal enum Queued { Report, MouseReport, SwitchHost, GoLocal, Consumer }
 
     internal readonly record struct InputReport(Queued Kind,
         KeyModifiers Modifiers = KeyModifiers.None, byte[]? Usages = null,
-        MouseButtons Buttons = MouseButtons.None, int Dx = 0, int Dy = 0, int Wheel = 0);
+        MouseButtons Buttons = MouseButtons.None, int Dx = 0, int Dy = 0, int Wheel = 0,
+        ushort Consumer = 0);
 
     /// <summary>
     /// Two ways to batch pointer motion between reports. Coalescing (the original) sums whatever
@@ -64,6 +65,9 @@ public static class CaptureSession
 
         public void EnqueueKeyboard(KeyModifiers modifiers, byte[] usages) =>
             _ordered.Enqueue(new(Queued.Report, modifiers, usages));
+
+        public void EnqueueConsumer(ushort usage) =>
+            _ordered.Enqueue(new(Queued.Consumer, Consumer: usage));
 
         public void EnqueueMouse(MouseButtons buttons, int dx, int dy, int wheel)
         {
@@ -296,6 +300,13 @@ public static class CaptureSession
                             continue;
                         }
 
+                        if (key.Kind == Queued.Consumer)
+                        {
+                            await peripheral.SendConsumerAsync(key.Consumer);
+                            Interlocked.Increment(ref sent);
+                            continue;
+                        }
+
                         if (key.Kind is Queued.SwitchHost or Queued.GoLocal)
                         {
                             // Read before the target moves: this is the host we are leaving, and
@@ -371,6 +382,11 @@ public static class CaptureSession
         capture.KeyboardReport += (modifiers, usages) =>
         {
             reports.EnqueueKeyboard(modifiers, usages);
+            Wake();
+        };
+        capture.ConsumerReport += usage =>
+        {
+            reports.EnqueueConsumer(usage);
             Wake();
         };
         capture.MouseReport += (buttons, dx, dy, wheel) =>

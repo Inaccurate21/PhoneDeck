@@ -29,6 +29,10 @@ public sealed class BleHidPeripheral : IAsyncDisposable
     // A preferred-parameters request only lasts while its object is held, so one is kept per
     // connected host and disposed when that host disconnects.
     private readonly ConcurrentDictionary<string, IDisposable> _fastLinkRequests = new(StringComparer.OrdinalIgnoreCase);
+    // Hosts with a re-ask loop running for the current connection.
+    private readonly ConcurrentDictionary<string, byte> _fastLinkRetries = new(StringComparer.OrdinalIgnoreCase);
+    private const int FastLinkTargetMs = 15;
+    private static readonly int[] FastLinkRetryDelaysMs = [3000, 8000, 20000];
     // Absent means not yet confirmed, which is treated the same as unpaired.
     private readonly ConcurrentDictionary<string, bool> _pairedHosts = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, byte> _warnedUnpaired = new(StringComparer.OrdinalIgnoreCase);
@@ -55,6 +59,8 @@ public sealed class BleHidPeripheral : IAsyncDisposable
     private byte[] _lastTouchReport = new byte[HidReports.TouchReportLength];
     private GattLocalCharacteristic? _penInput;
     private byte[] _lastPenReport = new byte[HidReports.PenReportLength];
+    private GattLocalCharacteristic? _consumerInput;
+    private byte[] _lastConsumerReport = new byte[HidReports.ConsumerReportLength];
     private const byte CapsLockUsage = 0x39;
     private const byte NumLockUsage = 0x53;
     // Keypad / through Keypad . - the keys whose meaning Num Lock actually changes.
@@ -212,6 +218,9 @@ public sealed class BleHidPeripheral : IAsyncDisposable
 
         _penInput = await CreateInputReportAsync("Pen input report", service,
             HidDescriptors.PenReportId, () => _lastPenReport);
+
+        _consumerInput = await CreateInputReportAsync("Media keys input report", service,
+            HidDescriptors.ConsumerReportId, () => _lastConsumerReport);
 
         await CreateBatteryServiceAsync();
 
@@ -627,19 +636,79 @@ public sealed class BleHidPeripheral : IAsyncDisposable
         {
             var request = device.RequestPreferredConnectionParameters(
                 BluetoothLEPreferredConnectionParameters.ThroughputOptimized);
-            Log?.Invoke($"[link] asked {ShortAddress(device.DeviceId)} for a fast link: {request.Status}");
+            var preset = BluetoothLEPreferredConnectionParameters.ThroughputOptimized;
+            Log?.Invoke($"[link] asked {ShortAddress(device.DeviceId)} for a fast link " +
+                        $"({preset.MinConnectionInterval * 1.25:0.##}-{preset.MaxConnectionInterval * 1.25:0.##} ms, " +
+                        $"latency {preset.ConnectionLatency}): {request.Status}");
             // Refused requests are remembered too, so each connection asks only once.
             var held = request.Status == BluetoothLEPreferredConnectionParametersRequestStatus.Success
                 ? (IDisposable)request
                 : NoRequest.Instance;
             if (!ReferenceEquals(held, request)) request.Dispose();
             if (!_fastLinkRequests.TryAdd(device.DeviceId, held)) held.Dispose();
+            if (ReferenceEquals(held, request) && _fastLinkRetries.TryAdd(device.DeviceId, 0))
+                _ = RetryFastLinkAsync(device);
         }
         catch (Exception ex)
         {
             // Not every Windows 11 build or radio driver supports this; pacing still works.
             Log?.Invoke($"[link] fast link request not available: {ex.Message}");
             _fastLinkRequests.TryAdd(device.DeviceId, NoRequest.Instance);
+        }
+    }
+
+    /// <summary>
+    /// Android often grants the fast link while the connection is being set up, then relaxes it
+    /// once setup traffic is over (measured on a Galaxy S24: 30 ms, then 53 or 35 ms). Asking
+    /// again after it settles is a fresh parameter request, which the host may now accept.
+    /// Stops on disconnect, once the interval reaches the target, or after a few tries.
+    /// </summary>
+    [SupportedOSPlatform("windows10.0.22000.0")]
+    private async Task RetryFastLinkAsync(BluetoothLEDevice device)
+    {
+        var id = device.DeviceId;
+        try
+        {
+            for (var attempt = 0; attempt < FastLinkRetryDelaysMs.Length; attempt++)
+            {
+                await Task.Delay(FastLinkRetryDelaysMs[attempt]);
+                if (device.ConnectionStatus != BluetoothConnectionStatus.Connected) return;
+
+                var parameters = device.GetConnectionParameters();
+                var intervalMs = (int)Math.Ceiling(parameters.ConnectionInterval * 1.25);
+                if (intervalMs is > 0 and <= FastLinkTargetMs) return;
+
+                Log?.Invoke($"[link] re-asking {ShortAddress(id)} for a fast link " +
+                            $"({attempt + 1}/{FastLinkRetryDelaysMs.Length}, now {intervalMs} ms, " +
+                            $"latency {parameters.ConnectionLatency}, timeout {parameters.LinkTimeout * 10} ms)");
+
+                // Dropping the held request first makes the next one a new request to the host
+                // rather than a repeat of a preference Windows already considers applied.
+                if (_fastLinkRequests.TryRemove(id, out var old)) old.Dispose();
+                await Task.Delay(250);
+                if (device.ConnectionStatus != BluetoothConnectionStatus.Connected) return;
+
+                var request = device.RequestPreferredConnectionParameters(
+                    BluetoothLEPreferredConnectionParameters.ThroughputOptimized);
+                Log?.Invoke($"[link] re-ask result: {request.Status}");
+                if (request.Status != BluetoothLEPreferredConnectionParametersRequestStatus.Success ||
+                    !_fastLinkRequests.TryAdd(id, request))
+                {
+                    request.Dispose();
+                    if (request.Status != BluetoothLEPreferredConnectionParametersRequestStatus.Success) return;
+                }
+
+                await Task.Delay(1000);
+                UpdateConnectionInterval(device);
+            }
+        }
+        catch (Exception ex)
+        {
+            Log?.Invoke($"[link] re-ask failed: {ex.Message}");
+        }
+        finally
+        {
+            _fastLinkRetries.TryRemove(id, out _);
         }
     }
 
@@ -791,6 +860,12 @@ public sealed class BleHidPeripheral : IAsyncDisposable
     {
         _lastKeyboardReport = HidReports.KeyboardRelease();
         return NotifyAsync(_keyboardInput, _lastKeyboardReport);
+    }
+
+    public Task SendConsumerAsync(ushort usage)
+    {
+        _lastConsumerReport = HidReports.Consumer(usage);
+        return NotifyAsync(_consumerInput, _lastConsumerReport);
     }
 
     public Task SendMouseAsync(MouseButtons buttons, int dx, int dy, int wheel)

@@ -20,6 +20,7 @@ public static class HidDescriptors
     public const byte TouchReportId    = 3;
     public const byte TouchCertificateReportId = 4;
     public const byte PenReportId      = 5;
+    public const byte ConsumerReportId = 6;
     public const int TouchCertificateLength = 256;
 
     public const byte ReportTypeInput  = 1;
@@ -36,7 +37,7 @@ public static class HidDescriptors
     public static readonly byte[] HidInformationValue = [0x11, 0x01, 0x00, 0x03];
 
     /// <summary>
-    /// Composite descriptor: keyboard (1), mouse (2), touchscreen (3, with feature 4) and pen (5).
+    /// Composite descriptor: keyboard (1), mouse (2), touchscreen (3, with feature 4), pen (5) and media keys (6).
     /// Hosts cache it at pairing, so any change here needs the phone to forget and re-pair.
     /// </summary>
     public static readonly byte[] ReportMapValue =
@@ -207,6 +208,22 @@ public static class HidDescriptors
         0x95, 0x01,       //     Report Count (1)
         0x81, 0x02,       //     Input (Data,Var,Abs) - pressure
         0xC0,             //   End Collection
+        0xC0,             // End Collection
+
+        // ---- Consumer control (Report ID 6) ----
+        // Media and volume keys. Keyboards send these on the Consumer page, not the keyboard
+        // page, so they need their own collection: one 16-bit usage, 0 when released.
+        0x05, 0x0C,       // Usage Page (Consumer)
+        0x09, 0x01,       // Usage (Consumer Control)
+        0xA1, 0x01,       // Collection (Application)
+        0x85, ConsumerReportId,
+        0x15, 0x00,       //   Logical Minimum (0)
+        0x26, 0xFF, 0x03, //   Logical Maximum (1023)
+        0x19, 0x00,       //   Usage Minimum (0)
+        0x2A, 0xFF, 0x03, //   Usage Maximum (1023)
+        0x75, 0x10,       //   Report Size (16)
+        0x95, 0x01,       //   Report Count (1)
+        0x81, 0x00,       //   Input (Data,Array,Abs) - one consumer usage
         0xC0              // End Collection
     ];
 }

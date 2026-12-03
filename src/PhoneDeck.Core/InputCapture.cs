@@ -67,6 +67,10 @@ public sealed class InputCapture : IDisposable
     private Hotkey _stopHotkey = Hotkey.Default;
 
     public event Action<KeyModifiers, byte[]>? KeyboardReport;
+
+    /// <summary>A media or volume key: its Consumer page usage on press, 0 on release.</summary>
+    public event Action<ushort>? ConsumerReport;
+    private ushort _heldConsumer;
     public event Action<MouseButtons, int, int, int>? MouseReport;
     public event Action? SwitchHostRequested;
     public event Action? StopRequested;
@@ -445,6 +449,20 @@ public sealed class InputCapture : IDisposable
         _keyboardEvents++;
         var releaseLocally = !isDown && _localPressedVirtualKeys.Remove(virtualKey);
 
+        // AltGr on European layouts arrives as a made-up Left Ctrl (scan code 0x21D) plus Right
+        // Alt. The phone has its own layout and expects AltGr as Right Alt alone: with the extra
+        // Ctrl, AltGr+A becomes a Ctrl+Alt shortcut instead of typing ą. Windows still gets it
+        // in pass-through, where its own layout needs it; it never counts towards a hotkey.
+        if (virtualKey == ReturnKeyDetector.LeftControl && scanCode == ReturnKeyDetector.AltGrControlScanCode)
+        {
+            if (_passThrough)
+            {
+                if (isDown) _localPressedVirtualKeys.Add(virtualKey);
+                return false;
+            }
+            return !releaseLocally;
+        }
+
         if (isDown) _pressedVirtualKeys.Add(virtualKey);
         else _pressedVirtualKeys.Remove(virtualKey);
 
@@ -507,6 +525,22 @@ public sealed class InputCapture : IDisposable
         // The Copilot key's F23 is only ever the way back, never a key for the phone.
         if (copilotPart) return !releaseLocally;
 
+        if (ConsumerKeyMap.TryGetUsage(virtualKey, out var consumer))
+        {
+            // Auto-repeat is the host's job, as with any held key, so only edges are sent.
+            if (isDown && _heldConsumer != consumer)
+            {
+                _heldConsumer = consumer;
+                ConsumerReport?.Invoke(consumer);
+            }
+            else if (!isDown && _heldConsumer == consumer)
+            {
+                _heldConsumer = 0;
+                ConsumerReport?.Invoke(0);
+            }
+            return !releaseLocally;
+        }
+
         if (VirtualKeyMap.TryGetUsage(virtualKey, scanCode, extended, out var usage))
         {
             if (isDown) _pressedUsages.Add(usage);
@@ -538,6 +572,11 @@ public sealed class InputCapture : IDisposable
     {
         _pressedUsages.Clear();
         KeyboardReport?.Invoke(KeyModifiers.None, []);
+        if (_heldConsumer != 0)
+        {
+            _heldConsumer = 0;
+            ConsumerReport?.Invoke(0);
+        }
         if (_buttons != MouseButtons.None)
         {
             _buttons = MouseButtons.None;
