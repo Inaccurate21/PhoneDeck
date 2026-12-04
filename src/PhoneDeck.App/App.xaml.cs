@@ -95,6 +95,9 @@ public partial class App : Application
             });
         };
 
+        StartupService.Log = PeripheralService.Instance.LogApp;
+        _ = Task.Run(StartupService.RepairIfNeeded);
+
         var startHidden = e.Args.Contains(StartupService.TrayArgument, StringComparer.OrdinalIgnoreCase);
         MainWindow = new MainWindow();
         if (!startHidden) MainWindow.Show();
