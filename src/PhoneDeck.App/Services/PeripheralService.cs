@@ -566,9 +566,11 @@ public sealed class PeripheralService : INotifyPropertyChanged
         SetLockWarning(_peripheral.TargetLockWarning);
     }
 
-    // Samsung phones flick Num Lock off and straight back on within a few milliseconds (seen on a
-    // Galaxy S24 every few seconds while typing), which popped the tray balloon each time. A new
-    // warning is shown only once it has lasted this long; clearing one is immediate.
+    // Samsung phones flick their lock lamps to all-off and straight back within a few milliseconds
+    // (seen on a Galaxy S24 every few seconds while typing). Shown as-is, that popped the tray
+    // balloon each time: for Num Lock off when the lamps are fine, and again for Caps Lock on when
+    // Caps Lock really is on, since the flicker cleared the warning and raised it anew. A change
+    // of warning, raised or cleared, is applied only once it has lasted this long.
     private const int LockWarningSettleMs = 600;
     private DispatcherTimer? _lockWarningSettle;
 
@@ -580,26 +582,23 @@ public sealed class PeripheralService : INotifyPropertyChanged
             return;
         }
 
-        if (warning is not null && TargetLockWarning is null)
+        if (_lockWarningSettle is null)
         {
-            if (_lockWarningSettle is null)
+            _lockWarningSettle = new DispatcherTimer(DispatcherPriority.Background, _dispatcher)
             {
-                _lockWarningSettle = new DispatcherTimer(DispatcherPriority.Background, _dispatcher)
-                {
-                    Interval = TimeSpan.FromMilliseconds(LockWarningSettleMs)
-                };
-                _lockWarningSettle.Tick += (_, _) =>
-                {
-                    _lockWarningSettle.Stop();
-                    ApplyLockWarning(_peripheral?.TargetLockWarning);
-                };
-            }
-            if (!_lockWarningSettle.IsEnabled) _lockWarningSettle.Start();
-            return;
+                Interval = TimeSpan.FromMilliseconds(LockWarningSettleMs)
+            };
+            _lockWarningSettle.Tick += (_, _) =>
+            {
+                _lockWarningSettle.Stop();
+                ApplyLockWarning(_peripheral?.TargetLockWarning);
+            };
         }
 
-        _lockWarningSettle?.Stop();
-        ApplyLockWarning(warning);
+        // Back to what is shown: the change was a flicker. Otherwise the settle time starts again,
+        // so only a state that held for the whole interval is applied.
+        _lockWarningSettle.Stop();
+        if (warning != TargetLockWarning) _lockWarningSettle.Start();
     }
 
     private void ApplyLockWarning(string? warning)
